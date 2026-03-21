@@ -17,7 +17,7 @@ from model import MOSAIC
 import utils as u
 
 device = torch.device("cuda:0" if torch.cuda.is_available() else torch.device("cpu"))
-conv_cuda = 1
+
 
 
 def eval(model: MOSAIC, state_dict, dataset, config):
@@ -54,18 +54,14 @@ def eval(model: MOSAIC, state_dict, dataset, config):
     return best_acc, config
 
 
-def main(dataname, config, log_root='log'):
+def main(dataname, config):
     torch.cuda.reset_peak_memory_stats()
 
-    time_record = {}
-
     u.set_seed(28)
-    os.makedirs(log_root, exist_ok=True)
     folder_name = os.getcwd().split(os.sep)[-1]
 
     cprint(f'{folder_name} {u.save_file_name(dataname, config, args)}', 'green')
 
-    t_start = time.time()
     dataset_ind, _, dataset_ood_te = load_dataset(dataname, os.path.abspath(os.path.dirname(__file__)) + '/_data/', config)
     dataset_ind.y = dataset_ind.y.squeeze()
     if isinstance(dataset_ood_te, list):
@@ -95,23 +91,15 @@ def main(dataname, config, log_root='log'):
             dataset_ood_te = [d.to(device) for d in dataset_ood_te]
         else:
             dataset_ood_te = dataset_ood_te.to(device)
-    prepare_dataset(dataset_ind, device, model, cuda=conv_cuda)
-    prepare_dataset(dataset_ood_te, device, model, cuda=conv_cuda)
-    time_record['data_loading_and_preprocessing'] = time.time() - t_start
+    prepare_dataset(dataset_ind, device, model)
+    prepare_dataset(dataset_ood_te, device, model)
 
-    t_start = time.time()
-    save_file = {'results': {}, 'config': {}}
     model.config = config
     model.reset_parameters()
     model.to(device)
     optimizer = torch.optim.Adam(
         model.parameters(),
         lr=config['lr'], weight_decay=config['wd'])
-    time_record['model_initialization'] = time.time() - t_start
-
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    t_train_start = time.time()
 
     best_result = None
     best_metric = 0.0
@@ -133,16 +121,6 @@ def main(dataname, config, log_root='log'):
             best_metric = metric
             best_model_sd = deepcopy(model.state_dict())
 
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    time_record['training'] = time.time() - t_train_start
-    time_record['num_epochs'] = config['num_epochs']
-    time_record['avg_time_per_epoch'] = time_record['training'] / config['num_epochs']
-
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    t_infer_start = time.time()
-
     final_results = (100 * torch.tensor(best_result)).tolist()
     model.load_state_dict(best_model_sd)
     model.eval()
@@ -156,82 +134,23 @@ def main(dataname, config, log_root='log'):
         ood_type=args.ood_type
     )
 
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    time_record['inference_and_detection'] = time.time() - t_infer_start
-
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    t_eval_start = time.time()
-
     test_acc, config = eval(model, best_model_sd, dataset_ind, config)
-
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    time_record['evaluation'] = time.time() - t_eval_start
 
     if test_acc > final_results[-2]:
         final_results[-2] = test_acc
 
- 
-    time_record['total'] = (
-        time_record['data_loading_and_preprocessing']
-        + time_record['model_initialization']
-        + time_record['training']
-        + time_record['inference_and_detection']
-        + time_record['evaluation']
-    )
-
-    if torch.cuda.is_available():
-        time_record['peak_gpu_memory_MB'] = torch.cuda.max_memory_allocated() / (1024 ** 2)
-
-    time_dir = 'time'
-    os.makedirs(time_dir, exist_ok=True)
-
-    if dataname in ['twitch', 'arxiv']:
-        time_filename = f'{dataname}.json'
-    else:
-        time_filename = f'{dataname}_{args.ood_type}.json'
-
-    time_filepath = os.path.join(time_dir, time_filename)
-    with open(time_filepath, 'w') as f:
-        json.dump(time_record, f, indent=4)
-
-    cprint(f'\n===== Time Record for {dataname} =====', 'cyan')
-    for k, v in time_record.items():
-        if isinstance(v, float):
-            cprint(f'  {k}: {v:.4f} s', 'cyan')
-        else:
-            cprint(f'  {k}: {v}', 'cyan')
-    cprint(f'Time record saved to: {time_filepath}', 'cyan')
-
-    results_total = [final_results]
-    results_data = u.save_file_data(dataname, results_total, config)
-    save_file = {'results': results_data, 'config': config}
-
-    save_file_name = u.save_file_name(dataname, config, args)
-    save_file_path = f'{log_root}/{save_file_name}.json'
-    with open(save_file_path, 'w') as f:
-        json.dump(save_file, f, indent=4)
-
     print_str = u.print_str(dataname, None, final_results, config, final=True)
     cprint(print_str, 'green')
-
-    return u.return_things(save_file), results_data
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Run the model with specific parameters')
     parser.add_argument('--dataname', type=str, default='cora',
-                        choices=['cora', 'amazon-photo', 'twitch', 'arxiv', 'coauthor-cs', 'chameleon', 'squirrel',
-                                 'actor', 'texas', 'cornell', 'wisconsin'],
+                        choices=['cora', 'amazon-photo', 'twitch', 'arxiv', 'coauthor-cs'],
                         help='Name of the dataset')
     parser.add_argument('--ood_type', type=str, default='structure',
                         choices=['structure', 'feature', 'label'],
                         help='Type of out-of-distribution data')
-    parser.add_argument('--sampler_type', type=str, default='diffusion',
-                        choices=['diffusion', 'vae'],
-                        help='Type of sampler')
 
     args = parser.parse_args()
 
@@ -246,7 +165,5 @@ if __name__ == "__main__":
     config = config_module.config()
     config['dataname'] = args.dataname
     config['ood_type'] = args.ood_type
-    config['sampler_type'] = args.sampler_type
 
-    results, save_file = main(dataname=args.dataname, config=config,
-                              log_root=f'results')
+    main(dataname=args.dataname, config=config)
